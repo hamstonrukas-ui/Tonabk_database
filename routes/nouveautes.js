@@ -3,6 +3,7 @@ import { verifyAuth, supabaseAdmin } from "../middleware/verifyAuth.js";
 import { estAdminSecondaire } from "../middleware/roles.js";
 import { supprimerFichiersDe } from "../lib/nettoyage.js";
 import { noterActivite } from "../lib/activite.js";
+import { supprimerVideoParUrl } from "./studio.js";
 
 const router = express.Router();
 
@@ -25,7 +26,7 @@ const equipeAdmin = (req) => estAdmin(req) || estAdminSecondaire(req);
 router.get("/", async (req, res) => {
   const { data, error } = await supabaseAdmin
     .from("nouveautes")
-    .select("id, boutique_id, photo_url, photos, texte, created_at, expire_le")
+    .select("id, boutique_id, photo_url, photos, video_url, texte, created_at, expire_le")
     .gt("expire_le", new Date().toISOString())
     .order("created_at", { ascending: false })
     .limit(300);
@@ -58,7 +59,7 @@ router.get("/", async (req, res) => {
 router.get("/mes", verifyAuth, async (req, res) => {
   const { data, error } = await supabaseAdmin
     .from("nouveautes")
-    .select("id, boutique_id, photo_url, photos, texte, created_at, expire_le")
+    .select("id, boutique_id, photo_url, photos, video_url, texte, created_at, expire_le")
     .eq("auteur_id", req.user.id)
     .gt("expire_le", new Date().toISOString())
     .order("created_at", { ascending: false });
@@ -69,7 +70,7 @@ router.get("/mes", verifyAuth, async (req, res) => {
 // --- Publier une nouveauté : { photos: [url, ... 5 max], texte?, boutique_id? } ---
 // Commerçant : boutique_id obligatoire et boutique à lui. Admin : sans boutique_id = publié au nom de TonaBk.
 router.post("/", verifyAuth, async (req, res) => {
-  const { photo_url, texte, boutique_id } = req.body || {};
+  const { photo_url, texte, boutique_id, video_url } = req.body || {};
   const photos = Array.isArray(req.body?.photos) ? req.body.photos : photo_url ? [photo_url] : [];
 
   const prefixe = `${process.env.R2_PUBLIC_URL}/nouveautes/`;
@@ -80,6 +81,15 @@ router.post("/", verifyAuth, async (req, res) => {
     ? `${process.env.R2_PUBLIC_URL}/boutiques/${boutique_id}/` : null;
   if (!photos.every((u) => typeof u === "string" && !u.includes("..") && (u.startsWith(prefixe) || (prefixeBoutique && u.startsWith(prefixeBoutique))))) {
     return res.status(400).json({ error: "Photo invalide" });
+  }
+  // Vidéo (Studio vidéo ou vidéo filmée) : doit venir de NOTRE stockage Supabase, dans le dossier de la boutique
+  let videoValide = null;
+  if (video_url) {
+    const base = `${process.env.SUPABASE_URL}/storage/v1/object/public/videos-pub/boutiques/${boutique_id}/`;
+    if (!boutique_id || !UUID.test(String(boutique_id)) || typeof video_url !== "string" || !video_url.startsWith(base) || video_url.includes("..")) {
+      return res.status(400).json({ error: "Vidéo invalide" });
+    }
+    videoValide = video_url;
   }
   const legende = typeof texte === "string" ? texte.trim().slice(0, 200) : "";
 
@@ -112,7 +122,7 @@ router.post("/", verifyAuth, async (req, res) => {
   const expire = new Date(Date.now() + DUREE_HEURES * 3600 * 1000).toISOString();
   const { data, error } = await supabaseAdmin
     .from("nouveautes")
-    .insert({ boutique_id: idBoutique, auteur_id: req.user.id, photo_url: photos[0], photos, texte: legende || null, expire_le: expire })
+    .insert({ boutique_id: idBoutique, auteur_id: req.user.id, photo_url: photos[0], photos, video_url: videoValide, texte: legende || null, expire_le: expire })
     .select()
     .single();
   if (error) return res.status(500).json({ error: error.message });
@@ -125,7 +135,7 @@ router.delete("/:id", verifyAuth, async (req, res) => {
   if (!UUID.test(req.params.id)) return res.status(400).json({ error: "Identifiant invalide" });
 
   const { data: n } = await supabaseAdmin
-    .from("nouveautes").select("id, auteur_id, boutique_id, photo_url, photos").eq("id", req.params.id).maybeSingle();
+    .from("nouveautes").select("id, auteur_id, boutique_id, photo_url, photos, video_url").eq("id", req.params.id).maybeSingle();
   if (!n) return res.status(404).json({ error: "Nouveauté introuvable" });
 
   let autorise = estAdmin(req) || n.auteur_id === req.user.id;
@@ -138,6 +148,7 @@ router.delete("/:id", verifyAuth, async (req, res) => {
   const { error } = await supabaseAdmin.from("nouveautes").delete().eq("id", n.id);
   if (error) return res.status(500).json({ error: error.message });
   await supprimerFichiersDe(n);
+  if (n.video_url) await supprimerVideoParUrl(n.video_url);
   res.json({ ok: true });
 });
 
