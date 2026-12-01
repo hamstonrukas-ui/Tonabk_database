@@ -6,7 +6,7 @@ import { chercher, repondre } from "../lib/tonaIA.js";
 
 const router = express.Router();
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
-const TYPES = ["prix", "activite", "procedure", "conseil"];
+const TYPES = ["prix", "activite", "procedure", "conseil", "tonabk"];
 const estAdmin = (req) => req.user.app_metadata?.role === "admin" || req.user.user_metadata?.role === "admin";
 const equipe = (req) => estAdmin(req) || estAdminSecondaire(req);
 const coupe = (v, max) => (typeof v === "string" ? v.trim().slice(0, max) : "");
@@ -49,16 +49,18 @@ router.post("/question", async (req, res) => {
     if (!consommer(user ? user.id : `ip:${ip}`, user ? 40 : 15)) {
       return res.status(429).json({ error: user ? "Limite de questions atteinte pour aujourd'hui. Revenez demain." : "Limite atteinte. Connectez-vous pour poser plus de questions." });
     }
-    const infos = await infosActives();
+    const toutes = await infosActives();
+    const faits = toutes.filter((i) => i.type === "tonabk").slice(0, 60); // toujours transmis à l'IA
+    const infos = toutes.filter((i) => i.type !== "tonabk");
     const historique = Array.isArray(req.body?.historique) ? req.body.historique.slice(-6) : [];
     // On cherche avec la question + la dernière question précédente (suites de conversation)
     const dernier = [...historique].reverse().find((m) => m.role === "user");
     const trouvees = chercher(infos, question).concat(chercher(infos, dernier?.texte || "", 4));
     const uniques = [...new Map(trouvees.map((i) => [i.id, i])).values()].slice(0, 16);
 
-    const out = await repondre({ question, historique, infos: uniques, cle: process.env.ANTHROPIC_API_KEY, modele: process.env.TONA_IA_MODELE || process.env.ANALYSE_MODELE || MODELE_PAR_DEFAUT });
+    const out = await repondre({ question, historique, infos: uniques, faits, cle: process.env.ANTHROPIC_API_KEY, modele: process.env.TONA_IA_MODELE || process.env.ANALYSE_MODELE || MODELE_PAR_DEFAUT });
 
-    const sansReponse = uniques.length === 0 || !!out.manque;
+    const sansReponse = !!out.manque; // l'IA signale elle-même ce qui manque (les questions sur l'app ne sont plus comptées « sans info »)
     if (sansReponse) {
       supabaseAdmin.from("tona_questions").insert({ question, sujet_manquant: out.manque || null, repondue: false, user_id: user?.id || null }).then(({ error }) => error && console.error("[TONA-IA] log question", error.message));
     }
