@@ -34,6 +34,7 @@ import colisRoutes from "./routes/colis.js";
 import tableauPersonnelRoutes from "./routes/tableau-personnel.js";
 import sensibilisationRoutes from "./routes/sensibilisation.js";
 import notificationsRoutes from "./routes/notifications.js";
+import studioRoutes from "./routes/studio.js";
 import soldesRoutes from "./routes/soldes.js";
 import sousCategoriesRoutes from "./routes/sous-categories.js";
 import { demarrerNettoyage } from "./lib/nettoyage.js";
@@ -83,6 +84,7 @@ app.use("/api/colis", colisRoutes);
 app.use("/api/tableau-personnel", tableauPersonnelRoutes);
 app.use("/api/sensibilisation", sensibilisationRoutes);
 app.use("/api/notifications", notificationsRoutes);
+app.use("/api/studio", studioRoutes);
 
 const PORT = process.env.PORT || 3000;
 app.listen(PORT, () => console.log(`Serveur TonaBk lancé sur le port ${PORT}`));
