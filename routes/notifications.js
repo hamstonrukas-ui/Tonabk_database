@@ -6,9 +6,17 @@ const router = express.Router();
 
 const CLE_PUBLIQUE = process.env.VAPID_PUBLIC_KEY;
 const CLE_PRIVEE = process.env.VAPID_PRIVATE_KEY;
-const pushPret = Boolean(CLE_PUBLIQUE && CLE_PRIVEE);
+let pushPret = Boolean(CLE_PUBLIQUE && CLE_PRIVEE);
 if (pushPret) {
-  webpush.setVapidDetails(process.env.VAPID_SUBJECT || "mailto:contact@tonabk.com", CLE_PUBLIQUE, CLE_PRIVEE);
+  // VAPID_SUBJECT doit être « mailto:adresse@mail.com » ou une adresse https:// ; on complète si « mailto: » est oublié
+  let sujet = String(process.env.VAPID_SUBJECT || "mailto:contact@tonabk.com").trim();
+  if (!/^(mailto:|https:\/\/)/i.test(sujet)) sujet = `mailto:${sujet}`;
+  try {
+    webpush.setVapidDetails(sujet, CLE_PUBLIQUE, CLE_PRIVEE);
+  } catch (e) {
+    pushPret = false;
+    console.error("[NOTIFICATIONS] configuration VAPID invalide :", e.message);
+  }
 } else {
   console.error("[NOTIFICATIONS] VAPID_PUBLIC_KEY / VAPID_PRIVATE_KEY manquantes : les notifications sont désactivées");
 }
