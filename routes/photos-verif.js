@@ -44,6 +44,7 @@ router.get("/", verifyAuth, async (req, res) => {
   const debut = Math.max(0, parseInt(req.query.debut, 10) || 0);
   const nb = Math.min(200, Math.max(1, parseInt(req.query.nb, 10) || 100));
   const base = (process.env.R2_PUBLIC_URL || "").replace(/\/+$/, "");
+  const baseSupabase = `${(process.env.SUPABASE_URL || "").replace(/\/+$/, "")}/storage/v1/object/public/`;
 
   const { data, error, count } = await supabaseAdmin
     .from("produits")
@@ -67,7 +68,7 @@ router.get("/", verifyAuth, async (req, res) => {
     while (suivant < file.length) {
       const { p, url } = file[suivant++];
       let r;
-      if (!base || !url.startsWith(base + "/")) {
+      if (!((base && url.startsWith(base + "/")) || (process.env.SUPABASE_URL && url.startsWith(baseSupabase)))) {
         r = { ok: false, statut: -1, raison: "Adresse hors du stockage R2 actuel (ancien domaine ou valeur invalide)" };
       } else {
         r = await verifier(url);
