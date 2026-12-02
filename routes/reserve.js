@@ -37,8 +37,13 @@ router.post("/preparer", async (req, res) => {
     if (a.error || b.error) { console.error("[RESERVE] url d'envoi", (a.error || b.error).message); return res.status(500).json({ error: "Stockage indisponible, réessayez" }); }
     const urlA = supabaseAdmin.storage.from(BUCKET).getPublicUrl(`${base}.${ext}`).data.publicUrl;
     const urlB = supabaseAdmin.storage.from(BUCKET).getPublicUrl(`${base}-t.${ext}`).data.publicUrl;
+    const pg = Number(l?.prix_gros), qg = parseInt(l?.quantite_min_gros, 10), st = parseInt(l?.stock, 10);
     const { error } = await supabaseAdmin.from("articles_reserve").insert({
       id, statut: "envoi", prix, devise: l?.devise === "CDF" ? "CDF" : "USD",
+      nom: coupe(l?.nom, 120) || null, description: coupe(l?.description, 900) || null,
+      type_article: TYPES.includes(l?.type_article) ? l.type_article : null,
+      stock: Number.isFinite(st) && st >= 0 ? st : null,
+      prix_gros: pg > 0 ? pg : null, quantite_min_gros: pg > 0 && qg > 0 ? qg : null,
       photo_path: `${base}.${ext}`, thumb_path: `${base}-t.${ext}`, photo_url: urlA, thumb_url: urlB, auteur_id: req.user.id,
     });
     if (error) { console.error("[RESERVE] insert", error.message); return res.status(500).json({ error: error.message }); }
@@ -79,9 +84,28 @@ router.patch("/:id", async (req, res) => {
   if ("devise" in b) m.devise = b.devise === "CDF" ? "CDF" : "USD";
   if ("stock" in b) { const s = parseInt(b.stock, 10); m.stock = Number.isFinite(s) && s >= 0 ? s : null; }
   if ("type_article" in b && TYPES.includes(b.type_article)) m.type_article = b.type_article;
+  if ("prix_gros" in b) { const g = Number(b.prix_gros); m.prix_gros = g > 0 ? g : null; if (!(g > 0)) m.quantite_min_gros = null; }
+  if ("quantite_min_gros" in b) { const q = parseInt(b.quantite_min_gros, 10); m.quantite_min_gros = q > 0 ? q : null; }
   const { data, error } = await supabaseAdmin.from("articles_reserve").update(m).eq("id", req.params.id).eq("statut", "brouillon").select("*, boutiques(nom)").single();
   if (error) return res.status(500).json({ error: error.message });
   res.json(data);
+});
+
+// POST /api/reserve/lot  { ids, champs: { nom?, description?, prix?, prix_gros?, quantite_min_gros?, type_article? } }
+// Applique la même valeur à tous les articles choisis.
+router.post("/lot", async (req, res) => {
+  const ids = idsValides(req.body?.ids), c = req.body?.champs || {};
+  if (!ids.length) return res.status(400).json({ error: "Aucun article choisi" });
+  const m = { updated_at: new Date().toISOString() };
+  if (coupe(c.nom, 120)) m.nom = coupe(c.nom, 120);
+  if (coupe(c.description, 900)) m.description = coupe(c.description, 900);
+  if (Number(c.prix) > 0) m.prix = Number(c.prix);
+  if (Number(c.prix_gros) > 0) { m.prix_gros = Number(c.prix_gros); m.quantite_min_gros = parseInt(c.quantite_min_gros, 10) > 0 ? parseInt(c.quantite_min_gros, 10) : null; }
+  if (TYPES.includes(c.type_article)) m.type_article = c.type_article;
+  if (Object.keys(m).length === 1) return res.status(400).json({ error: "Rien à appliquer : remplissez au moins un champ" });
+  const { error } = await supabaseAdmin.from("articles_reserve").update(m).in("id", ids).eq("statut", "brouillon");
+  if (error) return res.status(500).json({ error: error.message });
+  res.json({ ok: true, modifies: ids.length });
 });
 
 // POST /api/reserve/stock-aleatoire  { ids, min, max }
@@ -156,6 +180,7 @@ router.post("/assigner", async (req, res) => {
       boutique_id, nom: a.nom, prix: a.prix, devise: a.devise || "USD", stock: a.stock ?? null,
       description: req.body?.tailles ? ajouterTailles(a.description, a.type_article || "autre", req.body.tailles) : a.description,
       photo_url: a.photo_url, photo_thumb_url: a.thumb_url,
+      prix_gros: a.prix_gros || null, quantite_min_gros: a.prix_gros ? a.quantite_min_gros || null : null,
     }).select("id").single();
     if (e) { ignores.push({ id: a.id, raison: e.message }); continue; }
     await supabaseAdmin.from("articles_reserve").update({ statut: "assigne", boutique_id, produit_id: p.id, updated_at: new Date().toISOString() }).eq("id", a.id);
