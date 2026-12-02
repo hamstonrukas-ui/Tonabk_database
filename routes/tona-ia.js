@@ -3,10 +3,11 @@ import { verifyAuth, supabaseAdmin } from "../middleware/verifyAuth.js";
 import { estAdminSecondaire } from "../middleware/roles.js";
 import { ErreurIA, MODELE_PAR_DEFAUT } from "../lib/analysePhoto.js";
 import { chercher, repondre } from "../lib/tonaIA.js";
+import { chargerArticles, chercherArticles, quartiersConnus } from "../lib/catalogue.js";
 
 const router = express.Router();
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
-const TYPES = ["prix", "activite", "procedure", "conseil", "tonabk"];
+const TYPES = ["prix", "activite", "procedure", "conseil", "tonabk", "lieu"];
 const estAdmin = (req) => req.user.app_metadata?.role === "admin" || req.user.user_metadata?.role === "admin";
 const equipe = (req) => estAdmin(req) || estAdminSecondaire(req);
 const coupe = (v, max) => (typeof v === "string" ? v.trim().slice(0, max) : "");
@@ -58,13 +59,16 @@ router.post("/question", async (req, res) => {
     const trouvees = chercher(infos, question).concat(chercher(infos, dernier?.texte || "", 4));
     const uniques = [...new Map(trouvees.map((i) => [i.id, i])).values()].slice(0, 16);
 
-    const out = await repondre({ question, historique, infos: uniques, faits, cle: process.env.ANTHROPIC_API_KEY, modele: process.env.TONA_IA_MODELE || process.env.ANALYSE_MODELE || MODELE_PAR_DEFAUT });
+    const [articles, geo] = await Promise.all([chargerArticles().catch(() => []), quartiersConnus().catch(() => "")]);
+    const catalogue = articles.length ? chercherArticles(articles, question) : null;
+
+    const out = await repondre({ question, historique, infos: uniques, faits, catalogue, geo, cle: process.env.ANTHROPIC_API_KEY, modele: process.env.TONA_IA_MODELE || process.env.ANALYSE_MODELE || MODELE_PAR_DEFAUT });
 
     const sansReponse = !!out.manque; // l'IA signale elle-même ce qui manque (les questions sur l'app ne sont plus comptées « sans info »)
     if (sansReponse) {
       supabaseAdmin.from("tona_questions").insert({ question, sujet_manquant: out.manque || null, repondue: false, user_id: user?.id || null }).then(({ error }) => error && console.error("[TONA-IA] log question", error.message));
     }
-    res.json({ reponse: out.reponse, sources: out.sources, transmise: sansReponse });
+    res.json({ reponse: out.reponse, sources: out.sources, articles: out.articles, transmise: sansReponse });
   } catch (e) {
     if (e instanceof ErreurIA) return res.status(e.status || 502).json({ error: e.message });
     console.error("[TONA-IA]", e);
