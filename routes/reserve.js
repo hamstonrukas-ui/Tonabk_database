@@ -15,14 +15,54 @@ const estAdmin = (req) => req.user.app_metadata?.role === "admin" || req.user.us
 const admin = (req, res, next) => (estAdmin(req) ? next() : res.status(403).json({ error: "Réservé à l'admin principal" }));
 router.use(verifyAuth, admin);
 
+let cacheSC = { t: 0, ids: new Set() };
+async function sousCategoriesValides() {
+  if (Date.now() - cacheSC.t < 5 * 60 * 1000) return cacheSC.ids;
+  const { data } = await supabaseAdmin.from("sous_categories").select("id").eq("actif", true).limit(2000);
+  cacheSC = { t: Date.now(), ids: new Set((data || []).map((x) => x.id)) };
+  return cacheSC.ids;
+}
+const scValide = async (id) => (id && (await sousCategoriesValides()).has(id) ? id : null);
+
 const idsValides = (ids) => (Array.isArray(ids) ? [...new Set(ids.filter((i) => UUID.test(String(i))))] : []);
 const coupe = (v, max) => (typeof v === "string" ? v.replace(/\s+/g, " ").trim().slice(0, max) : "");
+
+const ajouterTailles = (description, type, tailles) => {
+  const t = coupe(String(tailles?.[type] || ""), 120);
+  if (!t) return description;
+  const base = String(description || "").split("\n").filter((l) => !/^\s*(tailles?|pointures?)\b.*:/i.test(l)).join("\n").trim();
+  return `${base}\n\n${type === "soulier" ? "Pointures disponibles" : "Tailles disponibles"} : ${t}`.trim().slice(0, 900);
+};
+
+// Crée le produit visible dans l'application à partir d'un article de la réserve, puis le marque « assigne ».
+async function publierArticle(a, boutique_id, tailles) {
+  if (!a.nom || !(Number(a.prix) > 0)) return { ok: false, raison: "nom manquant" };
+  const { data: p, error: e } = await supabaseAdmin.from("produits").insert({
+    boutique_id, nom: a.nom, prix: a.prix, devise: a.devise || "USD", stock: a.stock ?? null,
+    description: tailles ? ajouterTailles(a.description, a.type_article || "autre", tailles) : a.description,
+    photo_url: a.photo_url, photo_thumb_url: a.thumb_url,
+    prix_gros: a.prix_gros || null, quantite_min_gros: a.prix_gros ? a.quantite_min_gros || null : null,
+    sous_categorie_id: await scValide(a.sous_categorie_id),
+  }).select("id").single();
+  if (e) return { ok: false, raison: e.message };
+  await supabaseAdmin.from("articles_reserve").update({ statut: "assigne", boutique_id, produit_id: p.id, updated_at: new Date().toISOString() }).eq("id", a.id);
+  return { ok: true };
+}
 
 // POST /api/reserve/preparer   { lignes: [{ prix, devise }] }
 // Crée les articles (statut « envoi ») et renvoie les adresses d'envoi directes vers Supabase (rien ne passe par Render).
 router.post("/preparer", async (req, res) => {
   const lignes = Array.isArray(req.body?.lignes) ? req.body.lignes.slice(0, MAX_LOT) : [];
   if (!lignes.length) return res.status(400).json({ error: "Aucune photo" });
+  // Publication directe : l'article ira dans cette boutique dès que ses photos sont envoyées (il ne reste pas dans la réserve)
+  let boutiqueDirecte = null;
+  if (req.body?.boutique_id) {
+    if (!UUID.test(String(req.body.boutique_id))) return res.status(400).json({ error: "Boutique invalide" });
+    const { data: bq } = await supabaseAdmin.from("boutiques").select("id").eq("id", req.body.boutique_id).maybeSingle();
+    if (!bq) return res.status(404).json({ error: "Boutique introuvable" });
+    boutiqueDirecte = bq.id;
+    if (lignes.some((l) => !coupe(l?.nom, 120))) return res.status(400).json({ error: "Le nom est obligatoire pour publier directement" });
+  }
   const sortie = [];
   for (const l of lignes) {
     const prix = Number(l?.prix);
@@ -44,6 +84,7 @@ router.post("/preparer", async (req, res) => {
       type_article: TYPES.includes(l?.type_article) ? l.type_article : null,
       stock: Number.isFinite(st) && st >= 0 ? st : null,
       prix_gros: pg > 0 ? pg : null, quantite_min_gros: pg > 0 && qg > 0 ? qg : null,
+      sous_categorie_id: await scValide(l?.sous_categorie_id), boutique_id: boutiqueDirecte,
       photo_path: `${base}.${ext}`, thumb_path: `${base}-t.${ext}`, photo_url: urlA, thumb_url: urlB, auteur_id: req.user.id,
     });
     if (error) { console.error("[RESERVE] insert", error.message); return res.status(500).json({ error: error.message }); }
@@ -52,15 +93,25 @@ router.post("/preparer", async (req, res) => {
   res.json({ articles: sortie });
 });
 
-// POST /api/reserve/finaliser   { id, poids_ko }  — l'envoi des deux images a réussi
+// POST /api/reserve/finaliser   { ids, poids, tailles? } — l'envoi des images a réussi.
+// Les articles créés avec une boutique (publication directe) sont aussitôt publiés dans l'application.
 router.post("/finaliser", async (req, res) => {
   const ids = idsValides(req.body?.ids);
   if (!ids.length) return res.status(400).json({ error: "Aucun article" });
   const poids = req.body?.poids && typeof req.body.poids === "object" ? req.body.poids : {};
+  let publies = 0, boutique = null;
+  const ignores = [];
   for (const id of ids) {
-    await supabaseAdmin.from("articles_reserve").update({ statut: "brouillon", poids_ko: Number(poids[id]) || null, updated_at: new Date().toISOString() }).eq("id", id).eq("statut", "envoi");
+    const { data: a } = await supabaseAdmin.from("articles_reserve").update({ statut: "brouillon", poids_ko: Number(poids[id]) || null, updated_at: new Date().toISOString() }).eq("id", id).eq("statut", "envoi").select("*").maybeSingle();
+    if (a?.boutique_id) {
+      const r = await publierArticle(a, a.boutique_id, req.body?.tailles);
+      if (r.ok) publies++; else ignores.push({ id, raison: r.raison });
+      boutique = a.boutique_id;
+    }
   }
-  res.json({ ok: true });
+  let nom = null;
+  if (boutique) nom = (await supabaseAdmin.from("boutiques").select("nom").eq("id", boutique).maybeSingle()).data?.nom || null;
+  res.json({ ok: true, publies, ignores, boutique: nom });
 });
 
 // GET /api/reserve?statut=brouillon|assigne
@@ -84,6 +135,7 @@ router.patch("/:id", async (req, res) => {
   if ("devise" in b) m.devise = b.devise === "CDF" ? "CDF" : "USD";
   if ("stock" in b) { const s = parseInt(b.stock, 10); m.stock = Number.isFinite(s) && s >= 0 ? s : null; }
   if ("type_article" in b && TYPES.includes(b.type_article)) m.type_article = b.type_article;
+  if ("sous_categorie_id" in b) m.sous_categorie_id = await scValide(b.sous_categorie_id);
   if ("prix_gros" in b) { const g = Number(b.prix_gros); m.prix_gros = g > 0 ? g : null; if (!(g > 0)) m.quantite_min_gros = null; }
   if ("quantite_min_gros" in b) { const q = parseInt(b.quantite_min_gros, 10); m.quantite_min_gros = q > 0 ? q : null; }
   const { data, error } = await supabaseAdmin.from("articles_reserve").update(m).eq("id", req.params.id).eq("statut", "brouillon").select("*, boutiques(nom)").single();
@@ -102,6 +154,7 @@ router.post("/lot", async (req, res) => {
   if (Number(c.prix) > 0) m.prix = Number(c.prix);
   if (Number(c.prix_gros) > 0) { m.prix_gros = Number(c.prix_gros); m.quantite_min_gros = parseInt(c.quantite_min_gros, 10) > 0 ? parseInt(c.quantite_min_gros, 10) : null; }
   if (TYPES.includes(c.type_article)) m.type_article = c.type_article;
+  if (c.sous_categorie_id && (await scValide(c.sous_categorie_id))) m.sous_categorie_id = c.sous_categorie_id;
   if (Object.keys(m).length === 1) return res.status(400).json({ error: "Rien à appliquer : remplissez au moins un champ" });
   const { error } = await supabaseAdmin.from("articles_reserve").update(m).in("id", ids).eq("statut", "brouillon");
   if (error) return res.status(500).json({ error: error.message });
@@ -137,11 +190,17 @@ router.post("/:id/analyser", async (req, res) => {
     const img = await fetch(a.photo_url);
     if (!img.ok) throw new ErreurIA("Photo introuvable dans le stockage", 502);
     const buffer = Buffer.from(await img.arrayBuffer());
-    const r = await analyserPhoto({ buffer, mime: a.photo_path.endsWith(".jpg") ? "image/jpeg" : "image/webp", contexte: req.body?.garder_nom && a.nom ? `Nom donné : ${a.nom}` : "", cle: process.env.ANTHROPIC_API_KEY, modele: process.env.ANALYSE_MODELE || MODELE_PAR_DEFAUT });
+    let sousCategories = [];
+    if (UUID.test(String(req.body?.categorie_id || ""))) {
+      const { data: sc } = await supabaseAdmin.from("sous_categories").select("id, nom").eq("categorie_id", req.body.categorie_id).eq("actif", true).order("ordre").limit(200);
+      sousCategories = sc || [];
+    }
+    const r = await analyserPhoto({ sousCategories, buffer, mime: a.photo_path.endsWith(".jpg") ? "image/jpeg" : "image/webp", contexte: req.body?.garder_nom && a.nom ? `Nom donné : ${a.nom}` : "", cle: process.env.ANTHROPIC_API_KEY, modele: process.env.ANALYSE_MODELE || MODELE_PAR_DEFAUT });
     const maj = {
       nom: req.body?.garder_nom && a.nom ? a.nom : r.titre || a.nom,
       description: r.description || a.description,
       type_article: TYPES.includes(r.type_article) ? r.type_article : "autre",
+      ...(r.sous_categorie_id ? { sous_categorie_id: r.sous_categorie_id } : {}),
       ia_fait: !!r.utilisable, updated_at: new Date().toISOString(),
     };
     const { data, error } = await supabaseAdmin.from("articles_reserve").update(maj).eq("id", a.id).select("*, boutiques(nom)").single();
@@ -153,13 +212,6 @@ router.post("/:id/analyser", async (req, res) => {
     res.status(500).json({ error: "Erreur d'analyse" });
   }
 });
-
-const ajouterTailles = (description, type, tailles) => {
-  const t = coupe(String(tailles?.[type] || ""), 120);
-  if (!t) return description;
-  const base = String(description || "").split("\n").filter((l) => !/^\s*(tailles?|pointures?)\b.*:/i.test(l)).join("\n").trim();
-  return `${base}\n\n${type === "soulier" ? "Pointures disponibles" : "Tailles disponibles"} : ${t}`.trim().slice(0, 900);
-};
 
 // POST /api/reserve/assigner  { ids, boutique_id, tailles? }  — envoie les articles dans la boutique (ils deviennent visibles)
 router.post("/assigner", async (req, res) => {
@@ -175,16 +227,8 @@ router.post("/assigner", async (req, res) => {
   const ignores = [];
   let envoyes = 0;
   for (const a of arts || []) {
-    if (!a.nom || !(Number(a.prix) > 0)) { ignores.push({ id: a.id, raison: "nom manquant" }); continue; }
-    const { data: p, error: e } = await supabaseAdmin.from("produits").insert({
-      boutique_id, nom: a.nom, prix: a.prix, devise: a.devise || "USD", stock: a.stock ?? null,
-      description: req.body?.tailles ? ajouterTailles(a.description, a.type_article || "autre", req.body.tailles) : a.description,
-      photo_url: a.photo_url, photo_thumb_url: a.thumb_url,
-      prix_gros: a.prix_gros || null, quantite_min_gros: a.prix_gros ? a.quantite_min_gros || null : null,
-    }).select("id").single();
-    if (e) { ignores.push({ id: a.id, raison: e.message }); continue; }
-    await supabaseAdmin.from("articles_reserve").update({ statut: "assigne", boutique_id, produit_id: p.id, updated_at: new Date().toISOString() }).eq("id", a.id);
-    envoyes++;
+    const r = await publierArticle(a, boutique_id, req.body?.tailles);
+    if (r.ok) envoyes++; else ignores.push({ id: a.id, raison: r.raison });
   }
   res.json({ envoyes, ignores, boutique: b.nom });
 });
