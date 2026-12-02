@@ -1,0 +1,177 @@
+// Réserve d'articles (admin principal) : photos compressées sur Supabase Storage, IA pour nom/description,
+// stock aléatoire, puis envoi dans une boutique. Tant qu'un article est dans la réserve, il n'apparaît pas dans l'application.
+import express from "express";
+import { randomUUID } from "crypto";
+import { verifyAuth, supabaseAdmin } from "../middleware/verifyAuth.js";
+import { analyserPhoto, ErreurIA, MODELE_PAR_DEFAUT } from "../lib/analysePhoto.js";
+
+const router = express.Router();
+const BUCKET = "articles";
+const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+const MAX_LOT = 100;
+const TYPES = ["habit", "pantalon", "soulier", "autre"];
+
+const estAdmin = (req) => req.user.app_metadata?.role === "admin" || req.user.user_metadata?.role === "admin";
+const admin = (req, res, next) => (estAdmin(req) ? next() : res.status(403).json({ error: "Réservé à l'admin principal" }));
+router.use(verifyAuth, admin);
+
+const idsValides = (ids) => (Array.isArray(ids) ? [...new Set(ids.filter((i) => UUID.test(String(i))))] : []);
+const coupe = (v, max) => (typeof v === "string" ? v.replace(/\s+/g, " ").trim().slice(0, max) : "");
+
+// POST /api/reserve/preparer   { lignes: [{ prix, devise }] }
+// Crée les articles (statut « envoi ») et renvoie les adresses d'envoi directes vers Supabase (rien ne passe par Render).
+router.post("/preparer", async (req, res) => {
+  const lignes = Array.isArray(req.body?.lignes) ? req.body.lignes.slice(0, MAX_LOT) : [];
+  if (!lignes.length) return res.status(400).json({ error: "Aucune photo" });
+  const sortie = [];
+  for (const l of lignes) {
+    const prix = Number(l?.prix);
+    if (!(prix > 0)) return res.status(400).json({ error: "Chaque article doit avoir un prix" });
+    const id = randomUUID();
+    const ext = l?.format === "jpg" ? "jpg" : "webp";
+    const base = `reserve/${id}`;
+    const [a, b] = await Promise.all([
+      supabaseAdmin.storage.from(BUCKET).createSignedUploadUrl(`${base}.${ext}`),
+      supabaseAdmin.storage.from(BUCKET).createSignedUploadUrl(`${base}-t.${ext}`),
+    ]);
+    if (a.error || b.error) { console.error("[RESERVE] url d'envoi", (a.error || b.error).message); return res.status(500).json({ error: "Stockage indisponible, réessayez" }); }
+    const urlA = supabaseAdmin.storage.from(BUCKET).getPublicUrl(`${base}.${ext}`).data.publicUrl;
+    const urlB = supabaseAdmin.storage.from(BUCKET).getPublicUrl(`${base}-t.${ext}`).data.publicUrl;
+    const { error } = await supabaseAdmin.from("articles_reserve").insert({
+      id, statut: "envoi", prix, devise: l?.devise === "CDF" ? "CDF" : "USD",
+      photo_path: `${base}.${ext}`, thumb_path: `${base}-t.${ext}`, photo_url: urlA, thumb_url: urlB, auteur_id: req.user.id,
+    });
+    if (error) { console.error("[RESERVE] insert", error.message); return res.status(500).json({ error: error.message }); }
+    sortie.push({ id, photo: { path: `${base}.${ext}`, token: a.data.token }, thumb: { path: `${base}-t.${ext}`, token: b.data.token } });
+  }
+  res.json({ articles: sortie });
+});
+
+// POST /api/reserve/finaliser   { id, poids_ko }  — l'envoi des deux images a réussi
+router.post("/finaliser", async (req, res) => {
+  const ids = idsValides(req.body?.ids);
+  if (!ids.length) return res.status(400).json({ error: "Aucun article" });
+  const poids = req.body?.poids && typeof req.body.poids === "object" ? req.body.poids : {};
+  for (const id of ids) {
+    await supabaseAdmin.from("articles_reserve").update({ statut: "brouillon", poids_ko: Number(poids[id]) || null, updated_at: new Date().toISOString() }).eq("id", id).eq("statut", "envoi");
+  }
+  res.json({ ok: true });
+});
+
+// GET /api/reserve?statut=brouillon|assigne
+router.get("/", async (req, res) => {
+  const statut = req.query.statut === "assigne" ? "assigne" : "brouillon";
+  // ménage : envois abandonnés depuis plus d'un jour
+  supabaseAdmin.from("articles_reserve").delete().eq("statut", "envoi").lt("created_at", new Date(Date.now() - 24 * 3600e3).toISOString()).then(() => {});
+  const { data, error } = await supabaseAdmin.from("articles_reserve").select("*, boutiques(nom)").eq("statut", statut).order("created_at", { ascending: false }).limit(1000);
+  if (error) return res.status(500).json({ error: error.message });
+  const { count } = await supabaseAdmin.from("articles_reserve").select("id", { count: "exact", head: true }).eq("statut", statut === "assigne" ? "brouillon" : "assigne");
+  res.json({ articles: data || [], autre_total: count || 0 });
+});
+
+// PATCH /api/reserve/:id  { nom, description, prix, devise, stock, type_article }
+router.patch("/:id", async (req, res) => {
+  if (!UUID.test(req.params.id)) return res.status(400).json({ error: "Identifiant invalide" });
+  const b = req.body || {}, m = { updated_at: new Date().toISOString() };
+  if ("nom" in b) m.nom = coupe(b.nom, 120) || null;
+  if ("description" in b) m.description = coupe(b.description, 900) || null;
+  if ("prix" in b) { const p = Number(b.prix); if (!(p > 0)) return res.status(400).json({ error: "Prix invalide" }); m.prix = p; }
+  if ("devise" in b) m.devise = b.devise === "CDF" ? "CDF" : "USD";
+  if ("stock" in b) { const s = parseInt(b.stock, 10); m.stock = Number.isFinite(s) && s >= 0 ? s : null; }
+  if ("type_article" in b && TYPES.includes(b.type_article)) m.type_article = b.type_article;
+  const { data, error } = await supabaseAdmin.from("articles_reserve").update(m).eq("id", req.params.id).eq("statut", "brouillon").select("*, boutiques(nom)").single();
+  if (error) return res.status(500).json({ error: error.message });
+  res.json(data);
+});
+
+// POST /api/reserve/stock-aleatoire  { ids, min, max }
+router.post("/stock-aleatoire", async (req, res) => {
+  const ids = idsValides(req.body?.ids);
+  const min = Math.max(0, parseInt(req.body?.min, 10) || 0), max = Math.min(10000, parseInt(req.body?.max, 10) || 0);
+  if (!ids.length || max < min || max < 1) return res.status(400).json({ error: "Choisissez des articles et un stock minimum et maximum valides" });
+  const stocks = {};
+  for (const id of ids) {
+    const s = min + Math.floor(Math.random() * (max - min + 1));
+    await supabaseAdmin.from("articles_reserve").update({ stock: s, updated_at: new Date().toISOString() }).eq("id", id).eq("statut", "brouillon");
+    stocks[id] = s;
+  }
+  res.json({ stocks });
+});
+
+// Garde-fou de coût IA
+const MAX_IA_JOUR = Number(process.env.ANALYSE_MAX_PAR_JOUR) || 1500;
+let jourIA = "", nbIA = 0;
+const consommerIA = () => { const j = new Date().toISOString().slice(0, 10); if (j !== jourIA) { jourIA = j; nbIA = 0; } return ++nbIA <= MAX_IA_JOUR; };
+
+// POST /api/reserve/:id/analyser  { garder_nom? } — l'IA regarde la photo et écrit nom + description
+router.post("/:id/analyser", async (req, res) => {
+  if (!UUID.test(req.params.id)) return res.status(400).json({ error: "Identifiant invalide" });
+  if (!consommerIA()) return res.status(429).json({ error: `Limite de ${MAX_IA_JOUR} analyses par jour atteinte` });
+  const { data: a } = await supabaseAdmin.from("articles_reserve").select("*").eq("id", req.params.id).eq("statut", "brouillon").maybeSingle();
+  if (!a) return res.status(404).json({ error: "Article introuvable" });
+  try {
+    const img = await fetch(a.photo_url);
+    if (!img.ok) throw new ErreurIA("Photo introuvable dans le stockage", 502);
+    const buffer = Buffer.from(await img.arrayBuffer());
+    const r = await analyserPhoto({ buffer, mime: a.photo_path.endsWith(".jpg") ? "image/jpeg" : "image/webp", contexte: req.body?.garder_nom && a.nom ? `Nom donné : ${a.nom}` : "", cle: process.env.ANTHROPIC_API_KEY, modele: process.env.ANALYSE_MODELE || MODELE_PAR_DEFAUT });
+    const maj = {
+      nom: req.body?.garder_nom && a.nom ? a.nom : r.titre || a.nom,
+      description: r.description || a.description,
+      type_article: TYPES.includes(r.type_article) ? r.type_article : "autre",
+      ia_fait: !!r.utilisable, updated_at: new Date().toISOString(),
+    };
+    const { data, error } = await supabaseAdmin.from("articles_reserve").update(maj).eq("id", a.id).select("*, boutiques(nom)").single();
+    if (error) return res.status(500).json({ error: error.message });
+    res.json({ ...data, qualite: r.qualite, probleme: r.probleme, utilisable: r.utilisable });
+  } catch (err) {
+    if (err instanceof ErreurIA) return res.status(err.statut).json({ error: err.message, reessayer: err.reessayer });
+    console.error("[RESERVE] analyse", err);
+    res.status(500).json({ error: "Erreur d'analyse" });
+  }
+});
+
+const ajouterTailles = (description, type, tailles) => {
+  const t = coupe(String(tailles?.[type] || ""), 120);
+  if (!t) return description;
+  const base = String(description || "").split("\n").filter((l) => !/^\s*(tailles?|pointures?)\b.*:/i.test(l)).join("\n").trim();
+  return `${base}\n\n${type === "soulier" ? "Pointures disponibles" : "Tailles disponibles"} : ${t}`.trim().slice(0, 900);
+};
+
+// POST /api/reserve/assigner  { ids, boutique_id, tailles? }  — envoie les articles dans la boutique (ils deviennent visibles)
+router.post("/assigner", async (req, res) => {
+  const ids = idsValides(req.body?.ids);
+  const { boutique_id } = req.body || {};
+  if (!ids.length) return res.status(400).json({ error: "Aucun article choisi" });
+  if (!UUID.test(String(boutique_id || ""))) return res.status(400).json({ error: "Boutique invalide" });
+  const { data: b } = await supabaseAdmin.from("boutiques").select("id, nom").eq("id", boutique_id).maybeSingle();
+  if (!b) return res.status(404).json({ error: "Boutique introuvable" });
+  const { data: arts, error } = await supabaseAdmin.from("articles_reserve").select("*").in("id", ids).eq("statut", "brouillon");
+  if (error) return res.status(500).json({ error: error.message });
+
+  const ignores = [];
+  let envoyes = 0;
+  for (const a of arts || []) {
+    if (!a.nom || !(Number(a.prix) > 0)) { ignores.push({ id: a.id, raison: "nom manquant" }); continue; }
+    const { data: p, error: e } = await supabaseAdmin.from("produits").insert({
+      boutique_id, nom: a.nom, prix: a.prix, devise: a.devise || "USD", stock: a.stock ?? null,
+      description: req.body?.tailles ? ajouterTailles(a.description, a.type_article || "autre", req.body.tailles) : a.description,
+      photo_url: a.photo_url, photo_thumb_url: a.thumb_url,
+    }).select("id").single();
+    if (e) { ignores.push({ id: a.id, raison: e.message }); continue; }
+    await supabaseAdmin.from("articles_reserve").update({ statut: "assigne", boutique_id, produit_id: p.id, updated_at: new Date().toISOString() }).eq("id", a.id);
+    envoyes++;
+  }
+  res.json({ envoyes, ignores, boutique: b.nom });
+});
+
+// POST /api/reserve/supprimer  { ids }  — uniquement les articles encore dans la réserve
+router.post("/supprimer", async (req, res) => {
+  const ids = idsValides(req.body?.ids);
+  const { data: arts } = await supabaseAdmin.from("articles_reserve").select("id, photo_path, thumb_path").in("id", ids).neq("statut", "assigne");
+  if (!arts?.length) return res.json({ supprimes: 0 });
+  await supabaseAdmin.storage.from(BUCKET).remove(arts.flatMap((a) => [a.photo_path, a.thumb_path]));
+  await supabaseAdmin.from("articles_reserve").delete().in("id", arts.map((a) => a.id));
+  res.json({ supprimes: arts.length });
+});
+
+export default router;
