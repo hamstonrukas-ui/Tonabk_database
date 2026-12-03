@@ -1,6 +1,7 @@
 import express from "express";
 import { verifyAuth, supabaseAdmin } from "../middleware/verifyAuth.js";
 import { creneaux, jourLocal, lireConfig, tick } from "../lib/maliAuto.js";
+import { tickSoldes } from "../lib/soldesAuto.js";
 
 const router = express.Router();
 const estAdmin = (req) => req.user.app_metadata?.role === "admin" || req.user.user_metadata?.role === "admin";
@@ -11,7 +12,7 @@ const entier = (v, min, max, defaut) => { const n = parseInt(v, 10); return Numb
 router.all("/tick", async (req, res) => {
   const secret = process.env.CRON_SECRET;
   if (!secret || (req.headers["x-cron-secret"] || req.query.secret) !== secret) return res.status(403).json({ error: "Refusé" });
-  res.json(await tick());
+  res.json({ mali: await tick(), soldes: await tickSoldes() });
 });
 
 router.use(verifyAuth, (req, res, next) => (estAdmin(req) ? next() : res.status(403).json({ error: "Réservé à l'admin principal" })));
