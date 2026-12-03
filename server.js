@@ -37,6 +37,8 @@ import notificationsRoutes from "./routes/notifications.js";
 import studioRoutes from "./routes/studio.js";
 import tonaIaRoutes from "./routes/tona-ia.js";
 import reserveRoutes from "./routes/reserve.js";
+import maliAutoRoutes from "./routes/mali-auto.js";
+import { demarrerMaliAuto } from "./lib/maliAuto.js";
 import soldesRoutes from "./routes/soldes.js";
 import sousCategoriesRoutes from "./routes/sous-categories.js";
 import { demarrerNettoyage } from "./lib/nettoyage.js";
@@ -89,7 +91,9 @@ app.use("/api/notifications", notificationsRoutes);
 app.use("/api/studio", studioRoutes);
 app.use("/api/tona-ia", tonaIaRoutes);
 app.use("/api/reserve", reserveRoutes);
+app.use("/api/mali-auto", maliAutoRoutes);
 
 const PORT = process.env.PORT || 3000;
 app.listen(PORT, () => console.log(`Serveur TonaBk lancé sur le port ${PORT}`));
 demarrerNettoyage();
+demarrerMaliAuto();
