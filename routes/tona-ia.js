@@ -64,10 +64,9 @@ router.post("/question", async (req, res) => {
 
     const out = await repondre({ question, historique, infos: uniques, faits, catalogue, geo, cle: process.env.ANTHROPIC_API_KEY, modele: process.env.TONA_IA_MODELE || process.env.ANALYSE_MODELE || MODELE_PAR_DEFAUT });
 
-    const sansReponse = !!out.manque; // l'IA signale elle-même ce qui manque (les questions sur l'app ne sont plus comptées « sans info »)
-    if (sansReponse) {
-      supabaseAdmin.from("tona_questions").insert({ question, sujet_manquant: out.manque || null, repondue: false, user_id: user?.id || null }).then(({ error }) => error && console.error("[TONA-IA] log question", error.message));
-    }
+    const sansReponse = !!out.manque; // l'IA signale elle-même ce qui manque
+    // Toutes les questions sont conservées (avec la réponse) pour que l'équipe voie ce que les gens demandent
+    supabaseAdmin.from("tona_questions").insert({ question, reponse: out.reponse.slice(0, 3000), sujet_manquant: out.manque || null, repondue: !sansReponse, user_id: user?.id || null }).then(({ error }) => error && console.error("[TONA-IA] log question", error.message));
     res.json({ reponse: out.reponse, sources: out.sources, articles: out.articles, transmise: sansReponse });
   } catch (e) {
     if (e instanceof ErreurIA) return res.status(e.status || 502).json({ error: e.message });
@@ -124,7 +123,7 @@ router.delete("/infos/:id", verifyAuth, async (req, res) => {
 
 router.get("/questions", verifyAuth, async (req, res) => {
   if (!equipe(req)) return res.status(403).json({ error: "Accès refusé" });
-  const { data, error } = await supabaseAdmin.from("tona_questions").select("*").eq("traitee", false).order("created_at", { ascending: false }).limit(300);
+  const { data, error } = await supabaseAdmin.from("tona_questions").select("*").order("created_at", { ascending: false }).limit(500);
   if (error) return res.status(500).json({ error: error.message });
   res.json(data || []);
 });
