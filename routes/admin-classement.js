@@ -164,4 +164,40 @@ router.post("/classer", verifyAuth, async (req, res) => {
   res.json({ ok: true, modifies: count ?? produit_ids.length });
 });
 
+// GET /api/admin-classement/boutiques?q=...   -> boutiques (pour choisir celle dont on range les articles)
+router.get("/boutiques", verifyAuth, async (req, res) => {
+  if (!estAdmin(req)) return res.status(403).json({ error: "Réservé à l'admin" });
+  const q = String(req.query.q || "").replace(/[%_,()]/g, " ").trim().slice(0, 60);
+  let requete = supabaseAdmin.from("boutiques").select("id, nom, categorie_id, statut, produits(count)").order("nom").limit(40);
+  if (q) requete = requete.ilike("nom", `%${q}%`);
+  const { data, error } = await requete;
+  if (error) return res.status(500).json({ error: error.message });
+  res.json((data || []).map((b) => ({ id: b.id, nom: b.nom, categorie_id: b.categorie_id, statut: b.statut, nb_articles: b.produits?.[0]?.count ?? 0 })));
+});
+
+// GET /api/admin-classement/boutique/:id/produits?statut=tous|a_ranger|ranges&q=&page=1&limit=60
+// Tous les articles d'UNE boutique, rangés ou non.
+router.get("/boutique/:id/produits", verifyAuth, async (req, res) => {
+  if (!estAdmin(req)) return res.status(403).json({ error: "Réservé à l'admin" });
+  if (!UUID.test(String(req.params.id))) return res.status(400).json({ error: "Boutique invalide" });
+  const statut = ["a_ranger", "ranges"].includes(req.query.statut) ? req.query.statut : "tous";
+  const q = String(req.query.q || "").replace(/[%_,()]/g, " ").trim().slice(0, 60);
+  const page = Math.max(1, parseInt(req.query.page) || 1);
+  const limit = Math.min(100, Math.max(1, parseInt(req.query.limit) || 60));
+
+  let requete = supabaseAdmin
+    .from("produits")
+    .select("id, nom, prix, devise, stock, photo_url, photo_thumb_url, sous_categorie_id", { count: "exact" })
+    .eq("boutique_id", req.params.id)
+    .order("nom")
+    .range((page - 1) * limit, page * limit - 1);
+  if (q) requete = requete.ilike("nom", `%${q}%`);
+  if (statut === "a_ranger") requete = requete.is("sous_categorie_id", null);
+  if (statut === "ranges") requete = requete.not("sous_categorie_id", "is", null);
+
+  const { data, error, count } = await requete;
+  if (error) return res.status(500).json({ error: error.message });
+  res.json({ data, total: count ?? data.length, page });
+});
+
 export default router;
