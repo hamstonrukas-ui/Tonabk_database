@@ -200,4 +200,18 @@ router.get("/boutique/:id/produits", verifyAuth, async (req, res) => {
   res.json({ data, total: count ?? data.length, page });
 });
 
+// PUT /api/admin-classement/boutique/:id/categorie   { categorie_id }
+// Corrige la catégorie d'une boutique (ses articles s'affichent dans cette catégorie dans l'application).
+router.put("/boutique/:id/categorie", verifyAuth, async (req, res) => {
+  if (!estAdmin(req)) return res.status(403).json({ error: "Réservé à l'admin" });
+  const { categorie_id } = req.body || {};
+  if (!UUID.test(String(req.params.id)) || !UUID.test(String(categorie_id))) return res.status(400).json({ error: "Identifiant invalide" });
+  const { data: cat } = await supabaseAdmin.from("categories").select("id, nom").eq("id", categorie_id).maybeSingle();
+  if (!cat) return res.status(400).json({ error: "Catégorie introuvable" });
+  const { data, error } = await supabaseAdmin.from("boutiques").update({ categorie_id }).eq("id", req.params.id).select("id, categorie_id").maybeSingle();
+  if (error) return res.status(500).json({ error: error.message });
+  if (!data) return res.status(404).json({ error: "Boutique introuvable" });
+  res.json({ ok: true, ...data, categorie_nom: cat.nom });
+});
+
 export default router;
