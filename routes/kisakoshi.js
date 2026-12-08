@@ -15,18 +15,21 @@ function estAdmin(req) {
 }
 const texte = (v, max) => (typeof v === "string" ? v.trim().slice(0, max) : "");
 const CHAMPS = "id, boutique_id, contenu, prix, devise, photos, message, created_at, expire_le";
+// Valises automatiques de TonaBk : publiées au nom de TonaBk (sans boutique), jointes par WhatsApp au service TonaBk
+const CHAMPS_PUBLIC = CHAMPS + ", genre, valeur_normale";
+const NUMERO_TONABK = process.env.TONABK_WHATSAPP || "243855841999";
 
 // --- Public : Kisakoshi encore actifs, avec la boutique qui les propose ---
 router.get("/", async (req, res) => {
   const { data, error } = await supabaseAdmin
     .from("kisakoshi")
-    .select(CHAMPS)
+    .select(CHAMPS_PUBLIC)
     .gt("expire_le", new Date().toISOString())
     .order("created_at", { ascending: false })
     .limit(300);
   if (error) return res.status(500).json({ error: error.message });
 
-  const ids = [...new Set(data.map((k) => k.boutique_id))];
+  const ids = [...new Set(data.filter((k) => k.boutique_id).map((k) => k.boutique_id))];
   const boutiques = new Map();
   if (ids.length) {
     const { data: lignes } = await supabaseAdmin
@@ -36,6 +39,12 @@ router.get("/", async (req, res) => {
 
   const resultat = [];
   for (const k of data) {
+    if (!k.boutique_id) {
+      // valise TonaBk : un « groupe » par genre (TonaBk Femme, TonaBk Homme…)
+      const genre = k.genre || "";
+      resultat.push({ ...k, groupe: `tonabk-${genre.toLowerCase() || "valise"}`, auteur_nom: genre ? `TonaBk ${genre}` : "TonaBk", logo_url: null, certifiee: true, telephone: NUMERO_TONABK });
+      continue;
+    }
     const b = boutiques.get(k.boutique_id);
     if (!b || b.statut !== "actif") continue; // boutique supprimée ou suspendue : ses valises disparaissent
     resultat.push({ ...k, auteur_nom: b.nom, logo_url: b.logo_url, certifiee: !!b.certifiee, telephone: b.telephone || null });
@@ -104,7 +113,7 @@ router.post("/", verifyAuth, async (req, res) => {
 router.delete("/:id", verifyAuth, async (req, res) => {
   if (!UUID.test(req.params.id)) return res.status(400).json({ error: "Identifiant invalide" });
   const { data: k } = await supabaseAdmin
-    .from("kisakoshi").select("id, auteur_id, boutique_id, photos").eq("id", req.params.id).maybeSingle();
+    .from("kisakoshi").select("id, auteur_id, boutique_id, photos, auto").eq("id", req.params.id).maybeSingle();
   if (!k) return res.status(404).json({ error: "Kisakoshi introuvable" });
 
   let autorise = estAdmin(req) || k.auteur_id === req.user.id;
@@ -116,7 +125,8 @@ router.delete("/:id", verifyAuth, async (req, res) => {
 
   const { error } = await supabaseAdmin.from("kisakoshi").delete().eq("id", k.id);
   if (error) return res.status(500).json({ error: error.message });
-  await supprimerFichiersDe(k);
+  // Une valise automatique réutilise les photos des articles des boutiques : on n'y touche jamais
+  if (!k.auto) await supprimerFichiersDe(k);
   res.json({ ok: true });
 });
 
