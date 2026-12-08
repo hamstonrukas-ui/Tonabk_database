@@ -48,6 +48,7 @@ import sousCategoriesRoutes from "./routes/sous-categories.js";
 import { demarrerNettoyage } from "./lib/nettoyage.js";
 import guideRoutes from "./routes/guide.js";
 import adminClassementRoutes from "./routes/admin-classement.js";
+import adminPrixGrosRoutes from "./routes/admin-prix-gros.js";
 
 dotenv.config();
 const app = express();
@@ -70,6 +71,7 @@ app.use("/api/parrainage", parrainageRoutes);
 app.use("/api/categories", categoriesRoutes);
 app.use("/api/sous-categories", sousCategoriesRoutes);
 app.use("/api/admin-classement", adminClassementRoutes);
+app.use("/api/admin-prix-gros", adminPrixGrosRoutes);
 app.use("/api/admin-stats", adminStatsRoutes);
 app.use("/api/analytics", analyticsRoutes);
 app.use("/api/admin-analytics", adminAnalyticsRoutes);
