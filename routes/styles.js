@@ -26,7 +26,10 @@ const EXT = {
 };
 const upload = multer({ storage: multer.memoryStorage(), limits: { fileSize: 25 * 1024 * 1024 } });
 
-const estAdmin = (u) => u?.app_metadata?.role === "admin" || u?.user_metadata?.role === "admin";
+// Équipe : admin complet + admin secondaire (reconnu uniquement via app_metadata). Les deux peuvent publier et modérer.
+const estComplet = (u) => u?.app_metadata?.role === "admin" || u?.user_metadata?.role === "admin";
+const estAdmin = (u) => estComplet(u) || u?.app_metadata?.role === "admin_secondaire";
+const completSeulement = (req, res, next) => (estComplet(req.user) ? next() : res.status(403).json({ error: "Réservé à l'administrateur principal" }));
 const prefixeMedias = () => `${process.env.R2_PUBLIC_URL}/styles/`;
 const CHAMPS_POST = "id, user_id, categorie_id, description, medias, provenance, prix_info, officiel, statut, refus_motif, likes_count, comments_count, created_at";
 
@@ -380,7 +383,7 @@ router.put("/admin/commentaires/:id/classer", async (req, res) => {
   res.json({ ok: true });
 });
 
-router.put("/admin/reglages", async (req, res) => {
+router.put("/admin/reglages", completSeulement, async (req, res) => {
   await supabaseAdmin.from("styles_reglages").upsert({ id: 1, validation: !!req.body?.validation });
   res.json({ ok: true });
 });
@@ -397,7 +400,7 @@ function lireCategorie(b) {
   return { ligne: { nom, slug, emoji: String(b?.emoji || "👗").trim().slice(0, 8) || "👗", description: String(b?.description || "").trim().slice(0, 160) || null, ordre: Math.max(0, Math.min(999, parseInt(b?.ordre) || 0)), actif: b?.actif !== false } };
 }
 
-router.post("/admin/categories", async (req, res) => {
+router.post("/admin/categories", completSeulement, async (req, res) => {
   const r = lireCategorie(req.body);
   if (r.erreur) return res.status(400).json({ error: r.erreur });
   const { data, error } = await supabaseAdmin.from("styles_categories").insert(r.ligne).select().single();
@@ -405,7 +408,7 @@ router.post("/admin/categories", async (req, res) => {
   res.status(201).json(data);
 });
 
-router.put("/admin/categories/:id", async (req, res) => {
+router.put("/admin/categories/:id", completSeulement, async (req, res) => {
   if (!UUID.test(req.params.id)) return res.status(400).json({ error: "Identifiant invalide" });
   const r = lireCategorie(req.body);
   if (r.erreur) return res.status(400).json({ error: r.erreur });
@@ -415,7 +418,7 @@ router.put("/admin/categories/:id", async (req, res) => {
   res.json(data);
 });
 
-router.delete("/admin/categories/:id", async (req, res) => {
+router.delete("/admin/categories/:id", completSeulement, async (req, res) => {
   if (!UUID.test(req.params.id)) return res.status(400).json({ error: "Identifiant invalide" });
   const { count } = await supabaseAdmin.from("styles_posts").select("id", { count: "exact", head: true }).eq("categorie_id", req.params.id);
   if (count) return res.status(409).json({ error: `Ce style contient ${count} publication(s) : désactivez-le plutôt que de le supprimer` });
