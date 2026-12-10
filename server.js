@@ -50,6 +50,7 @@ import guideRoutes from "./routes/guide.js";
 import adminClassementRoutes from "./routes/admin-classement.js";
 import adminPrixGrosRoutes from "./routes/admin-prix-gros.js";
 import stylesRoutes from "./routes/styles.js";
+import aideVideosRoutes from "./routes/aide-videos.js";
 
 dotenv.config();
 const app = express();
@@ -74,6 +75,7 @@ app.use("/api/sous-categories", sousCategoriesRoutes);
 app.use("/api/admin-classement", adminClassementRoutes);
 app.use("/api/admin-prix-gros", adminPrixGrosRoutes);
 app.use("/api/styles", stylesRoutes);
+app.use("/api/aide-videos", aideVideosRoutes);
 app.use("/api/admin-stats", adminStatsRoutes);
 app.use("/api/analytics", analyticsRoutes);
 app.use("/api/admin-analytics", adminAnalyticsRoutes);
