@@ -1,4 +1,4 @@
-    import express from "express";
+import express from "express";
 import compression from "compression";
 import cors from "cors";
 import dotenv from "dotenv";
@@ -49,6 +49,7 @@ import { demarrerNettoyage } from "./lib/nettoyage.js";
 import guideRoutes from "./routes/guide.js";
 import adminClassementRoutes from "./routes/admin-classement.js";
 import adminPrixGrosRoutes from "./routes/admin-prix-gros.js";
+import adminReductionsRoutes from "./routes/admin-reductions.js";
 import stylesRoutes from "./routes/styles.js";
 import aideVideosRoutes from "./routes/aide-videos.js";
 
@@ -74,6 +75,7 @@ app.use("/api/categories", categoriesRoutes);
 app.use("/api/sous-categories", sousCategoriesRoutes);
 app.use("/api/admin-classement", adminClassementRoutes);
 app.use("/api/admin-prix-gros", adminPrixGrosRoutes);
+app.use("/api/admin-reductions", adminReductionsRoutes);
 app.use("/api/styles", stylesRoutes);
 app.use("/api/aide-videos", aideVideosRoutes);
 app.use("/api/admin-stats", adminStatsRoutes);
