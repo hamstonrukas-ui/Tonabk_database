@@ -271,7 +271,7 @@ router.get("/admin/toutes", verifyAuth, async (req, res) => {
 
   const { data, error } = await supabaseAdmin
     .from("boutiques")
-    .select("id, nom, ville, commune, quartier, logo_url, statut, certifiee, categories(nom)")
+    .select("id, nom, ville, commune, quartier, logo_url, statut, certifiee, photos_utilisees, photo_limite_gratuite, categories(nom)")
     .order("created_at", { ascending: false });
 
   if (error) return res.status(500).json({ error: error.message });
@@ -346,6 +346,27 @@ router.put("/admin/:id/specialite", verifyAuth, async (req, res) => {
     .upsert({ boutique_id: boutique.id, specialite, updated_by: req.user.id, updated_at: new Date().toISOString() });
   if (error) return res.status(500).json({ error: error.message });
   res.json({ id: boutique.id, specialite });
+});
+
+// Augmenter (ou fixer) la limite de photos d'une boutique — admin principal uniquement.
+// Corps : { ajouter: 50 }  → limite actuelle + 50   |   { limite: 300 } → nouvelle limite exacte
+router.put("/admin/:id/limite-photos", verifyAuth, async (req, res) => {
+  if (!estAdmin(req)) return res.status(403).json({ error: "Réservé à l'admin principal" });
+  const { data: b } = await supabaseAdmin.from("boutiques").select("id, photos_utilisees, photo_limite_gratuite").eq("id", req.params.id).maybeSingle();
+  if (!b) return res.status(404).json({ error: "Boutique introuvable" });
+  const actuelle = Number(b.photo_limite_gratuite) || 0;
+  let nouvelle;
+  if (req.body?.ajouter !== undefined) {
+    const n = Math.floor(Number(req.body.ajouter));
+    if (!Number.isFinite(n) || n < 1 || n > 10000) return res.status(400).json({ error: "Nombre à ajouter invalide (1 à 10000)" });
+    nouvelle = actuelle + n;
+  } else {
+    nouvelle = Math.floor(Number(req.body?.limite));
+    if (!Number.isFinite(nouvelle) || nouvelle < 0 || nouvelle > 100000) return res.status(400).json({ error: "Limite invalide" });
+  }
+  const { error } = await supabaseAdmin.from("boutiques").update({ photo_limite_gratuite: nouvelle }).eq("id", b.id);
+  if (error) return res.status(500).json({ error: error.message });
+  res.json({ id: b.id, photo_limite_gratuite: nouvelle, photos_utilisees: b.photos_utilisees });
 });
 
 // Boutiques pas encore examinées par l'admin (toujours actives publiquement entre-temps)
